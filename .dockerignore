@@ -28,9 +28,16 @@ dist/
 
 # Model files — these are huge and belong in a mounted volume, not the image
 *.gguf
+*.onnx
+*.onnx_data
 *.safetensors
 *.bin
 models/
+
+# Not needed in the image
+tests/
+benchmark/
+assets/
 
 # Docs / project meta we don't need at runtime
 README.md

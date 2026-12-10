@@ -1,19 +1,25 @@
 from __future__ import annotations
 
 import logging
-import time
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 from anyio.to_thread import run_sync
-from fastapi import BackgroundTasks, Depends, FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from .auth import UserContext, get_current_user
+from .auth import init_auth
 from .cache import get_cache
-from .embedder import Embedder, get_embedder, init_embedder
+from .embedder import get_embedder, init_embedder
 from .metrics import get_metrics
-from .schemas import EmbedItem, EmbedRequest, EmbedResponse, ModelInfoResponse
+from .routes import v1, v2
+from .security import BodySizeLimitMiddleware, check_startup_config
 from .settings import settings
 
 logging.basicConfig(
@@ -25,186 +31,146 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    logger.info("Initialising embedder ...")
+    logger.info("Starting (APP_ENV=%s, backend=%s)", settings.app_env, settings.embed_backend)
     try:
-        # Model load is CPU/GPU-heavy and blocking; run off the event loop.
-        await run_sync(init_embedder)
+        check_startup_config(settings)
+        # OIDC discovery is blocking network I/O; keep it off the event loop.
+        await run_sync(init_auth)
+    except Exception as exc:
+        logger.error("Configuration error: %s", exc)
+        raise SystemExit(f"Refusing to start: {exc}") from exc
+
+    logger.info("Initialising embedder (backend=%s) ...", settings.embed_backend)
+    try:
+        embedder = init_embedder()
+        await embedder.start()
     except Exception as exc:
         logger.error("Failed to initialise embedder: %s", exc)
         raise SystemExit(
-            "Embedder failed to initialise. Check MODEL_PATH / MODEL_REPO / MODEL_FILE "
-            "and that you have network access to Hugging Face on first boot."
+            f"Embedder failed to initialise: {exc}. Check EMBED_BACKEND and the "
+            "MODEL_* / REMOTE_* settings."
         ) from exc
-    # Cache is optional and fail-open; connect after the model is ready.
+    if settings.default_dimensions and embedder.dim and settings.default_dimensions > embedder.dim:
+        raise SystemExit(
+            f"Refusing to start: DEFAULT_DIMENSIONS={settings.default_dimensions} is larger "
+            f"than the model's {embedder.dim} dimensions."
+        )
+    # Cache and metrics are optional and fail-open.
     await get_cache().connect()
-    # Metrics are optional and fail-open; nothing to connect, just announce.
     get_metrics().announce()
-    logger.info("Embedder ready.")
+    logger.info(
+        "Embedder ready (model=%s, dim=%s, default output dim=%s).",
+        embedder.model_name,
+        embedder.dim,
+        embedder.output_dim,
+    )
     yield
     await get_cache().close()
+    await embedder.close()
 
 
 app = FastAPI(
-    title="ICICLE AI Embed Service",
-    version="0.2.0",
+    title="Embed Service",
+    version="0.3.0",
     description=(
-        "Local embedding generator built on llama-cpp-python + Qwen3-Embedding GGUF. "
-        "Takes text in, returns vectors that can be stored via the ICICLE AI Vector Service. "
-        "All endpoints (except /healthz) require a valid X-Tapis-Token from the icicleai tenant."
+        "Self-hosted text embedding service. `/v2` is OpenAI-compatible: point any "
+        "OpenAI client at `base_url=https://<host>/v2`. The model runs in-process "
+        "with onnxruntime (EMBED_BACKEND=onnx) or on any OpenAI-compatible server "
+        "(EMBED_BACKEND=remote). Auth is configured via AUTH_PRESET (none | oidc). "
+        "`/v1` is deprecated."
     ),
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.allowed_origins,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["X-Tapis-Token", "Content-Type", "Authorization"],
-)
+# CORS only matters for browsers calling the API directly from another origin.
+# Tokens travel in headers (never cookies), so credentials mode is not needed.
+if settings.allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+# Added last so it runs first: oversized bodies are rejected before parsing.
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
+
+app.include_router(v2.router)
+app.include_router(v1.router)
 
 
-@app.get("/healthz")
+# ---- OpenAI-style errors for /v2 ---------------------------------------------
+
+_ERROR_TYPES = {
+    400: "invalid_request_error",
+    401: "authentication_error",
+    403: "permission_error",
+    404: "invalid_request_error",
+    422: "invalid_request_error",
+    429: "rate_limit_error",
+    503: "server_error",
+}
+
+
+def _openai_error(
+    status_code: int,
+    message: str,
+    param: str | None = None,
+    code: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        headers=headers,
+        content={
+            "error": {
+                "message": message,
+                "type": _ERROR_TYPES.get(status_code, "server_error" if status_code >= 500 else "invalid_request_error"),
+                "param": param,
+                "code": code,
+            }
+        },
+    )
+
+
+def _is_v2(request: Request) -> bool:
+    return request.url.path.startswith("/v2/")
+
+
+@app.exception_handler(HTTPException)
+async def _http_error(request: Request, exc: HTTPException):
+    if not _is_v2(request):
+        return await http_exception_handler(request, exc)
+    code = "model_not_found" if exc.status_code == 404 and "model" in str(exc.detail) else None
+    return _openai_error(exc.status_code, str(exc.detail), code=code, headers=exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    if not _is_v2(request):
+        return await request_validation_exception_handler(request, exc)
+    first = exc.errors()[0] if exc.errors() else {}
+    loc = [str(p) for p in first.get("loc", []) if p != "body"]
+    message = str(first.get("msg", "Invalid request.")).removeprefix("Value error, ")
+    return _openai_error(400, message, param=".".join(loc) or None)
+
+
+# ---- health -------------------------------------------------------------------
+
+
+@app.get("/healthz", tags=["health"])
 async def health_check() -> dict[str, str]:
+    """Liveness: the process is up."""
     return {"status": "ok"}
 
 
-@app.get("/v1/model", response_model=ModelInfoResponse)
-async def model_info(
-    embedder: Embedder = Depends(get_embedder),
-    _user: UserContext = Depends(get_current_user),
-) -> ModelInfoResponse:
-    return ModelInfoResponse(
-        model=embedder.model_name,
-        dim=embedder.dim,
-        n_ctx=settings.n_ctx,
-    )
-
-
-async def _embed_texts(
-    embedder: Embedder,
-    texts: list[str],
-    is_query: bool,
-    instruction: str | None,
-    normalize: bool,
-    background_tasks: BackgroundTasks,
-    username: str,
-) -> tuple[list[list[float]], int, int]:
-    """Embed `texts`, serving query vectors from Redis when possible.
-
-    Only queries are cached: documents are embedded once and live in the vector
-    service, so caching them mostly wastes memory. Cache misses are logged, the
-    embedder runs only on the misses, and the cache is populated asynchronously
-    (write-behind) after the response is sent.
-
-    Returns the vectors plus the number of cache hits and misses (misses = texts
-    actually run through the embedder). When caching does not apply (documents or
-    cache unavailable) every text is a "miss" — it was computed, not served.
-    """
-    cache = get_cache()
-    if not is_query or not cache.available:
-        vectors = await run_sync(
-            embedder.embed, texts, is_query, instruction, normalize
-        )
-        return vectors, 0, len(texts)
-
-    keys = [
-        cache.make_key(embedder.model_name, "query", instruction, normalize, t)
-        for t in texts
-    ]
-    results = await cache.get_many(keys)
-    miss_idx = [i for i, v in enumerate(results) if v is None]
-    hits = len(texts) - len(miss_idx)
-
-    if miss_idx:
-        logger.info(
-            "Cache: %d/%d query hit(s); embedding %d miss(es) for user '%s'",
-            hits,
-            len(texts),
-            len(miss_idx),
-            username,
-        )
-        miss_texts = [texts[i] for i in miss_idx]
-        computed = await run_sync(
-            embedder.embed, miss_texts, True, instruction, normalize
-        )
-        to_store: dict[str, list[float]] = {}
-        for j, i in enumerate(miss_idx):
-            results[i] = computed[j]
-            to_store[keys[i]] = computed[j]
-        # Write-behind: never blocks the response, never breaks it if Redis is down.
-        background_tasks.add_task(cache.set_many, to_store)
-    else:
-        logger.info(
-            "Cache: %d/%d query hit(s) (all hit) for user '%s'",
-            hits,
-            len(texts),
-            username,
-        )
-
-    # all None entries filled above
-    return results, hits, len(miss_idx)  # type: ignore[return-value]
-
-
-@app.post("/v1/embed", response_model=EmbedResponse)
-async def embed(
-    payload: EmbedRequest,
-    background_tasks: BackgroundTasks,
-    embedder: Embedder = Depends(get_embedder),
-    current_user: UserContext = Depends(get_current_user),
-) -> EmbedResponse:
-    texts = [payload.input] if isinstance(payload.input, str) else payload.input
-    is_query = payload.input_type == "query"
-    total_chars = sum(len(t) for t in texts)
-
-    # Log shape, never the text itself.
-    logger.info(
-        "Embedding %d text(s) for user '%s' (type=%s, normalize=%s, total_chars=%d)",
-        len(texts),
-        current_user.username,
-        payload.input_type,
-        payload.normalize,
-        total_chars,
-    )
-
-    started = time.perf_counter()
-    vectors, cache_hits, cache_misses = await _embed_texts(
-        embedder,
-        texts,
-        is_query,
-        payload.instruction,
-        payload.normalize,
-        background_tasks,
-        current_user.username,
-    )
-    latency_ms = (time.perf_counter() - started) * 1000.0
-
-    # Anonymous metrics only (no username/tenant/text). Fires after the response
-    # is sent and is fully fail-open, so it never affects latency or the request.
-    metrics = get_metrics()
-    if metrics.enabled:
-        background_tasks.add_task(
-            metrics.log_embed,
-            current_user.token,
-            {
-                "n_texts": float(len(texts)),
-                "total_chars": float(total_chars),
-                "cache_hits": float(cache_hits),
-                "cache_misses": float(cache_misses),
-                "latency_ms": latency_ms,
-            },
-            {
-                "model": embedder.model_name,
-                "input_type": payload.input_type,
-                "normalized": str(payload.normalize),
-            },
-        )
-
-    data = [EmbedItem(index=i, embedding=v) for i, v in enumerate(vectors)]
-    return EmbedResponse(
-        model=embedder.model_name,
-        dim=embedder.dim,
-        input_type=payload.input_type,
-        normalized=payload.normalize,
-        data=data,
+@app.get("/readyz", tags=["health"])
+async def ready_check() -> JSONResponse:
+    """Readiness: the model is loaded / the remote backend answers."""
+    try:
+        ok = await get_embedder().backend.ready()
+    except Exception:
+        ok = False
+    return JSONResponse(
+        status_code=200 if ok else 503, content={"status": "ready" if ok else "not_ready"}
     )
