@@ -1,14 +1,17 @@
-- id: "ICICLEAIEmbedService:0.2.0"
+- id: "ICICLEAIEmbedService:0.3.0"
   owner: "Amit Vyas"
   primaryThrust: "core/CI4AI"
-  name: "ICICLE AI Embedding Service"
+  name: "ICICLE AI Embed Service"
   status: "BetaRelease"
-  description: "FastAPI service that turns text into embedding vectors using Qwen3-Embedding-0.6B (GGUF quantized) via llama-cpp-python, designed for the ICICLE AI Tapis tenant."
-  componentVersion: "0.2.0"
-  targetIcicleRelease: "2026-09"
+  description: "Self-hosted, OpenAI-compatible text embedding service (/v2/embeddings, /v2/models). Runs Google's EmbeddingGemma 2 in-process on CPU with onnxruntime by default (weight-only int8, 768-d; Qwen3-Embedding and other ONNX models via env), or forwards to any OpenAI-compatible model server such as llama.cpp, vLLM or HF TEI, keeping the remote model's own vector size unless shortened on request or via DEFAULT_DIMENSIONS. Auth (none or JWTs from any OIDC/JWKS issuer), Redis query cache, MLflow metrics and all other settings are configured through environment variables."
+  componentVersion: "0.3.0"
+  targetIcicleRelease: "2026-12"
   hasDependentComponents:
-    - related_to: "ICICLEAIEmbedService:0.1.0"
+    - related_to: "ICICLEAIEmbedService:0.2.0"
       relationship_type: "DependsOn"
+  licenseUrl: "https://github.com/ICICLE-ai/icicle-ai-embed-service?tab=GPL-3.0-1-ov-file"
+  publicAccess: true
+  sourceCodeUrl: "https://github.com/ICICLE-ai/icicle-ai-embed-service"
   codeReviewConducted: true
   testsWritten: true
   developerDocumentationAvailable: true

@@ -3,8 +3,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from array import array
 from typing import TYPE_CHECKING, cast
+
+import numpy as np
 
 from .settings import settings
 
@@ -22,28 +23,27 @@ except Exception:  # pragma: no cover - exercised only when redis is absent
     _Redis = None
 
 
-def _encode_vector(vec: list[float]) -> bytes:
-    """Pack a vector as raw float32 bytes (~5x smaller than JSON, zero-copy decode)."""
-    return array("f", vec).tobytes()
+def _encode_vector(vec: np.ndarray, dtype: str = "<f4") -> bytes:
+    """Pack a vector as raw little-endian float bytes (~5x smaller than JSON)."""
+    return np.asarray(vec, dtype=dtype).tobytes()
 
 
-def _decode_vector(blob: bytes) -> list[float]:
-    arr = array("f")
-    arr.frombytes(blob)
-    return arr.tolist()
+def _decode_vector(blob: bytes, dtype: str = "<f4") -> np.ndarray:
+    return np.frombuffer(blob, dtype=dtype).astype(np.float32)
 
 
 class EmbeddingCache:
     """Content-addressed, fail-open Redis cache for embedding vectors.
 
-    - Keys are a sha256 over everything that affects the vector (model, input
-      type, instruction, normalize, text), so a different model/instruction/text
-      automatically maps to a different key. No user id: embeddings are
-      deterministic, so the cache is safely shared across users.
-    - Values are float32 bytes.
+    - Exact match, by design. Keys are a sha256 over everything that affects the
+      vector: the model fingerprint (repo, revision, quantization, upstream URL,
+      query template), input type, instruction, normalize flag, storage dtype and
+      the cleaned text. Changing any of them maps to new keys; old ones age out.
+      No user id: embeddings are deterministic, so the cache is shared safely.
+    - Values are float32 bytes (float16 with CACHE_FLOAT16=true).
     - Every operation degrades to a no-op (treated as a miss) on any Redis
-      error, so a cache outage can never break /v1/embed.
-    - Eviction is delegated to Redis (maxmemory + allkeys-lru), not done here.
+      error, so a cache outage can never break an embed request.
+    - Eviction is delegated to Redis (maxmemory + allkeys-lfu), not done here.
 
     Swapping the backend location is a one-line config change: set REDIS_URL.
     """
@@ -53,6 +53,7 @@ class EmbeddingCache:
         self._enabled = settings.cache_enabled and _Redis is not None
         self._prefix = settings.cache_key_prefix
         self._ttl = settings.cache_ttl_seconds
+        self._dtype = "<f2" if settings.cache_float16 else "<f4"
 
     @property
     def available(self) -> bool:
@@ -130,7 +131,7 @@ class EmbeddingCache:
 
     def make_key(
         self,
-        model: str,
+        fingerprint: str,
         input_type: str,
         instruction: str | None,
         normalize: bool,
@@ -138,12 +139,12 @@ class EmbeddingCache:
     ) -> str:
         # \x1f (unit separator) can't appear in normal text, so fields can't collide.
         raw = "\x1f".join(
-            (model, input_type, instruction or "", str(int(normalize)), text)
+            (fingerprint, input_type, instruction or "", str(int(normalize)), self._dtype, text)
         )
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         return f"{self._prefix}{digest}"
 
-    async def get_many(self, keys: list[str]) -> list[list[float] | None]:
+    async def get_many(self, keys: list[str]) -> list[np.ndarray | None]:
         """Return cached vectors aligned to `keys`; None for misses or on error."""
         if not self.available or not keys:
             return [None] * len(keys)
@@ -154,9 +155,9 @@ class EmbeddingCache:
             logger.warning("Cache read failed — treating as all-miss: %s", exc)
             return [None] * len(keys)
         # Values are always raw bytes — we never enable decode_responses.
-        return [(_decode_vector(cast(bytes, b)) if b else None) for b in blobs]
+        return [(_decode_vector(cast(bytes, b), self._dtype) if b else None) for b in blobs]
 
-    async def set_many(self, items: dict[str, list[float]]) -> None:
+    async def set_many(self, items: dict[str, np.ndarray]) -> None:
         """Write vectors with TTL. Overwrites existing keys (refreshes value+TTL)."""
         if not self.available or not items:
             return
@@ -164,7 +165,7 @@ class EmbeddingCache:
         try:
             pipe = self._redis.pipeline(transaction=False)
             for key, vec in items.items():
-                pipe.set(key, _encode_vector(vec), ex=self._ttl)
+                pipe.set(key, _encode_vector(vec, self._dtype), ex=self._ttl)
             await pipe.execute()
         except Exception as exc:
             logger.warning("Cache write failed — entries dropped: %s", exc)

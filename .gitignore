@@ -11,3 +11,15 @@ benchmark/
 .vscode
 .cursor
 .claude
+# Python tool caches / build output
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+build/
+dist/
+
+# Model files (downloaded/quantized at runtime into a volume)
+*.onnx
+*.onnx_data
+*.safetensors

@@ -23,14 +23,16 @@ except Exception:  # pragma: no cover - exercised only when httpx is absent
 class MlflowMetrics:
     """Fail-open MLflow metric logger for embed requests.
 
-    Talks to the MLflow REST API directly (no `mlflow` client dependency) and
-    authenticates every call with the *incoming request's* already-validated
-    ``X-Tapis-Token``. Reusing the caller's token means no service account and no
-    token-refresh logic: each request carries a fresh, valid token.
+    Talks to the MLflow REST API directly (no `mlflow` client dependency).
+    Authenticates with MLFLOW_TOKEN if set, otherwise with the *incoming
+    request's* already-validated access token, sent in MLFLOW_TOKEN_HEADER
+    ("Authorization" sends "Bearer <token>"). Reusing the caller's token means no
+    service account and no token-refresh logic. With neither (auth disabled and
+    no MLFLOW_TOKEN), calls go out unauthenticated.
 
     Every operation is best-effort. Any failure — MLflow down, pod asleep, token
     not authorised on the pod, network blip — is logged once and swallowed, so
-    metric logging can never add latency to or break ``/v1/embed`` (it always
+    metric logging can never add latency to or break an embed request (it always
     runs as a background task, after the response is sent).
 
     Only anonymous request shape is logged (batch size, char count, cache
@@ -47,6 +49,8 @@ class MlflowMetrics:
         self._base = settings.mlflow_tracking_uri.rstrip("/")
         self._experiment = settings.mlflow_experiment
         self._timeout = settings.mlflow_timeout_seconds
+        self._token_header = settings.mlflow_token_header
+        self._static_token = settings.mlflow_token
         # Resolved lazily on first successful log (needs a caller token), then
         # cached per worker process.
         self._experiment_id: str | None = None
@@ -77,15 +81,21 @@ class MlflowMetrics:
         client: AsyncClient,
         method: str,
         path: str,
-        token: str,
+        token: str | None,
         *,
         json: dict | None = None,
         params: dict | None = None,
     ) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if token and self._token_header:
+            if self._token_header.lower() == "authorization":
+                headers["Authorization"] = f"Bearer {token}"
+            else:
+                headers[self._token_header] = token
         resp = await client.request(
             method,
             f"{self._base}/api/2.0/mlflow{path}",
-            headers={"X-Tapis-Token": token, "Content-Type": "application/json"},
+            headers=headers,
             json=json,
             params=params,
         )
@@ -93,7 +103,7 @@ class MlflowMetrics:
         return resp.json() if resp.content else {}
 
     async def _ensure_experiment(
-        self, client: AsyncClient, token: str
+        self, client: AsyncClient, token: str | None
     ) -> str | None:
         if self._experiment_id is not None:
             return self._experiment_id
@@ -139,11 +149,12 @@ class MlflowMetrics:
                 return None
 
     async def log_embed(
-        self, token: str, metrics: dict[str, float], tags: dict[str, str]
+        self, caller_token: str | None, metrics: dict[str, float], tags: dict[str, str]
     ) -> None:
         """Log one MLflow run for an embed request. Never raises."""
         if not self._enabled:
             return
+        token = self._static_token or caller_token
         assert _httpx is not None  # narrowed by self._enabled
         ts = int(time.time() * 1000)
         try:
