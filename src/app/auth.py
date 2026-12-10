@@ -198,7 +198,10 @@ class ThrottledJWKClient(jwt.PyJWKClient):
     def __init__(self, uri: str, min_refresh_seconds: int, **kwargs: Any) -> None:
         super().__init__(uri, **kwargs)
         self._min_refresh = max(0, min_refresh_seconds)
-        self._last_refresh = 0.0
+        # None = never refreshed. Not 0.0: time.monotonic() counts from boot, so on
+        # a freshly booted host (CI runner, new node) the first refetch would be
+        # throttled.
+        self._last_refresh: float | None = None
         self._refresh_lock = threading.Lock()
 
     def get_signing_key(self, kid: str) -> jwt.PyJWK:
@@ -207,7 +210,7 @@ class ThrottledJWKClient(jwt.PyJWKClient):
             return key
         with self._refresh_lock:
             now = time.monotonic()
-            if now - self._last_refresh >= self._min_refresh:
+            if self._last_refresh is None or now - self._last_refresh >= self._min_refresh:
                 self._last_refresh = now
                 key = self.match_kid(self.get_signing_keys(refresh=True), kid)
         if not key:
