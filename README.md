@@ -520,7 +520,7 @@ Every variable is optional. `.env.example` shows the common ones; this table lis
 | `QUEUE_TIMEOUT_SECONDS` | `30` | Max wait for an inference slot before `503`. |
 | `MAX_INPUTS_PER_REQUEST` | `256` | Max strings per request. |
 | `MAX_CHARS_PER_INPUT` | `200000` | Max characters per string. |
-| `MAX_TOKENS_PER_REQUEST` | `131072` | Max total tokens per request (onnx backend). |
+| `MAX_TOKENS_PER_REQUEST` | `32768` | Max total tokens per request (onnx backend), e.g. 64 chunks of 512 tokens. Keeps one call to about 20 s on CPU so others do not hit `QUEUE_TIMEOUT_SECONDS`. |
 | `MAX_REQUEST_BYTES` | `16000000` | Max HTTP body size; larger bodies get `413`. |
 | `APP_ENV` | `dev` (`prod` in the image) | `prod` enforces auth and safe settings at startup. |
 | `ALLOWED_ORIGINS` | `[]` | Browser origins allowed via CORS (JSON list). Empty = none. |

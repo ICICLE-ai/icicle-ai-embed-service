@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     max_inputs_per_request: int = 256
     max_chars_per_input: int = 200_000
     # Total tokens per request (onnx backend; counted after MAX_SEQ_LEN truncation).
-    max_tokens_per_request: int = 131_072
+    max_tokens_per_request: int = 32_768
     # Max HTTP request body size in bytes (checked before the body is parsed).
     max_request_bytes: int = 16_000_000
 
