@@ -1,4 +1,20 @@
+<div align="center">
+
 # ICICLE AI Embed Service
+
+**Self-hosted, OpenAI-compatible text embeddings on CPU, or in front of any model server.**
+
+[![Build](https://github.com/ICICLE-ai/icicle-ai-embed-service/actions/workflows/build-push-deploy.yml/badge.svg)](https://github.com/ICICLE-ai/icicle-ai-embed-service/actions/workflows/build-push-deploy.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](component-info.yaml)
+[![Python](https://img.shields.io/badge/python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
+[![OpenAI compatible](https://img.shields.io/badge/API-OpenAI%20compatible-412991.svg)](#post-v2embeddings)
+[![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-CPU-005CED.svg)](https://onnxruntime.ai/)
+[![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg?logo=docker&logoColor=white)](#how-to-deploy-with-docker)
+
+[Quickstart](#quickstart) · [Configuration](#configuration) · [API](#api-endpoints) · [Architecture](#architecture) · [Docs](https://icicle-ai.github.io/training-catalog/docs/ICICLE%20Embedding%20Service) · [Issues](https://github.com/ICICLE-ai/icicle-ai-embed-service/issues)
+
+</div>
 
 Self-hosted, **OpenAI-compatible** text embedding service. Point any OpenAI client (OpenAI SDK, LangChain, LlamaIndex, ...) at `base_url=https://<host>/v2` and get vectors back from a model you run yourself.
 
@@ -13,7 +29,7 @@ Pairs with the [ICICLE AI Vector Service](https://github.com/ICICLE-ai/icicle-ai
 
 ### License
 
-[License: GPL v3](https://www.gnu.org/licenses/gpl-3.0)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 This project is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) for details.
 
@@ -351,11 +367,15 @@ The same image runs in one of two shapes, chosen by `EMBED_BACKEND`.
 
 **Remote backend:** this service is a thin gateway (auth, cache, limits, `/v2` API) and the model runs on a separate server, on CPU or GPU.
 
-![Remote backend architecture](assets/architecture-remote.png)
+<p align="center">
+  <img src="assets/architecture-remote.png" alt="Remote backend architecture" width="820">
+</p>
 
 **In-process backend (default):** the model, EmbeddingGemma 2 by default, runs inside the service on CPU with ONNX Runtime.
 
-![In-process ONNX architecture with EmbeddingGemma 2](assets/architecture-onnx-gemma2.png)
+<p align="center">
+  <img src="assets/architecture-onnx-gemma2.png" alt="In-process ONNX architecture with EmbeddingGemma 2" width="820">
+</p>
 
 Request flow inside the service:
 
