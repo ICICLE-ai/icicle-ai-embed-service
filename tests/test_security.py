@@ -178,6 +178,16 @@ def test_unknown_kid_refetches_at_most_once_per_interval():
     assert c.refreshes == 1
 
 
+def test_first_refetch_allowed_on_freshly_booted_host(monkeypatch):
+    # time.monotonic() counts from boot; a CI runner or new node can be < 60 s old.
+    monkeypatch.setattr("src.app.auth.time.monotonic", lambda: 5.0)
+    c = _CountingClient(min_refresh=60)
+    for _ in range(3):
+        with pytest.raises(jwt.PyJWKClientError):
+            c.get_signing_key("forged-kid")
+    assert c.refreshes == 1
+
+
 def test_known_kid_never_refetches():
     c = _CountingClient(min_refresh=60)
     assert c.get_signing_key("known").key == "K"
