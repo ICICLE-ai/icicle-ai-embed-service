@@ -41,14 +41,37 @@ def _format_query(text: str, instruction: str | None) -> str:
     )
 
 
-def _format_document(text: str) -> str:
-    return settings.document_template.format(text=text)
+# Filled into DOCUMENT_TEMPLATE's {title} slot when a document has no title.
+NO_TITLE = "none"
 
 
-def _prepare(texts: list[str], is_query: bool, instruction: str | None) -> list[str]:
+def clean_title(title: str | None) -> str:
+    """Single-line title for the document prompt; missing or blank becomes NO_TITLE.
+
+    Whitespace is collapsed so a title can't add line breaks to the prompt.
+    """
+    if not title:
+        return NO_TITLE
+    return " ".join(unicodedata.normalize("NFC", title).split()) or NO_TITLE
+
+
+def _format_document(text: str, title: str | None = None) -> str:
+    # A template without {title} (e.g. "{text}") ignores the extra field.
+    return settings.document_template.format(text=text, title=clean_title(title))
+
+
+def _prepare(
+    texts: list[str],
+    is_query: bool,
+    instruction: str | None,
+    titles: list[str | None] | None = None,
+) -> list[str]:
+    """Wrap each text in its prompt. `titles` (one per text) apply to documents only."""
     if is_query:
         return [_format_query(t, instruction) for t in texts]
-    return [_format_document(t) for t in texts]
+    if titles is None:
+        return [_format_document(t) for t in texts]
+    return [_format_document(t, title) for t, title in zip(texts, titles, strict=True)]
 
 
 def _l2_normalize(vectors: np.ndarray | list[float]) -> np.ndarray:
@@ -84,10 +107,10 @@ class Embedder:
 
     @property
     def fingerprint(self) -> str:
-        """Short hash of everything that changes query vectors (backend + templates).
+        """Short hash of everything that changes vectors (backend + templates).
 
         Part of the cache key, so changing the model, quantization, revision,
-        upstream server or query template never serves stale cached vectors.
+        upstream server or a prompt template never serves stale cached vectors.
         """
         raw = "\x1f".join(
             (
@@ -143,9 +166,10 @@ class Embedder:
         instruction: str | None,
         normalize: bool,
         token: str | None = None,
+        titles: list[str | None] | None = None,
     ) -> tuple[np.ndarray, int]:
         """Return (float32 vectors (n, dim), prompt_tokens) for `texts`."""
-        prepared = _prepare(texts, is_query, instruction)
+        prepared = _prepare(texts, is_query, instruction, titles)
         try:
             with anyio.fail_after(settings.queue_timeout_seconds):
                 await self._limiter.acquire()
@@ -164,8 +188,14 @@ class Embedder:
             vectors = _l2_normalize(vectors).astype(np.float32, copy=False)
         return vectors, result.prompt_tokens
 
-    async def count_tokens(self, texts: list[str], is_query: bool, instruction: str | None) -> int | None:
-        prepared = _prepare(texts, is_query, instruction)
+    async def count_tokens(
+        self,
+        texts: list[str],
+        is_query: bool,
+        instruction: str | None,
+        titles: list[str | None] | None = None,
+    ) -> int | None:
+        prepared = _prepare(texts, is_query, instruction, titles)
         return await self.backend.count_tokens(prepared)
 
 

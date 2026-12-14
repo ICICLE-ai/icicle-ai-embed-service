@@ -40,6 +40,37 @@ def test_format_document_template_shape():
     assert _format_document("{x}") == "title: none | text: {x}"
 
 
+def test_format_document_fills_title():
+    from src.app.embedder import _format_document
+
+    assert (
+        _format_document("Run uv sync.", "Embed Service - How-To > Install")
+        == "title: Embed Service - How-To > Install | text: Run uv sync."
+    )
+    # Missing, empty or blank titles fall back to "none" (the pre-title output).
+    for missing in (None, "", "   "):
+        assert _format_document("x", missing) == "title: none | text: x"
+    # Titles are collapsed to one line; braces are literal.
+    assert _format_document("x", " A\n  B {y} ") == "title: A B {y} | text: x"
+
+
+def test_format_document_template_without_title_ignores_it(monkeypatch):
+    from src.app import embedder as embedder_mod
+
+    monkeypatch.setattr(embedder_mod.settings, "document_template", "{text}")
+    assert embedder_mod._format_document("passage", "Some Title") == "passage"
+
+
+def test_prepare_applies_titles_to_documents_only():
+    from src.app.embedder import _prepare
+
+    assert _prepare(["a", "b"], False, None, ["T1", None]) == [
+        "title: T1 | text: a",
+        "title: none | text: b",
+    ]
+    assert _prepare(["q"], True, None, ["T1"]) == ["task: search result | query: q"]
+
+
 def test_l2_normalize_produces_unit_vector():
     out = _l2_normalize([3.0, 4.0])
     norm = math.sqrt(sum(x * x for x in out))

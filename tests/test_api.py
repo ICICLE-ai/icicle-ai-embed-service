@@ -3,6 +3,7 @@ backend. The app lifespan is not run, so no model or network is touched."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 
 import numpy as np
@@ -106,6 +107,52 @@ def test_query_instruction_applied(client, backend):
     assert backend.calls[-1] == ["task: search result | query: what is x"]
     _post(client, input="plain doc")
     assert backend.calls[-1] == ["title: none | text: plain doc"]
+
+
+def test_no_title_output_unchanged(client, backend):
+    """Regression: without `title`, documents get exactly the pre-title prompt and vectors."""
+    from .fakes import FakeBackend
+
+    r = _post(client, input=["first passage", "second passage"])
+    assert backend.calls[-1] == ["title: none | text: first passage", "title: none | text: second passage"]
+    expected = asyncio.run(
+        FakeBackend(dim=8).embed(["title: none | text: first passage", "title: none | text: second passage"])
+    ).vectors
+    expected = expected / np.linalg.norm(expected, axis=1, keepdims=True)
+    got = np.asarray([d["embedding"] for d in r.json()["data"]], dtype=np.float32)
+    assert np.allclose(got, expected, atol=1e-6)
+
+
+def test_document_title_applied(client, backend):
+    _post(client, input="Run uv sync.", title="Embed Service - How-To > Install")
+    assert backend.calls[-1] == ["title: Embed Service - How-To > Install | text: Run uv sync."]
+    _post(client, input=["a", "b"], title=["A", None])
+    assert backend.calls[-1] == ["title: A | text: a", "title: none | text: b"]
+    # Same text, different title -> different vector.
+    one = _post(client, input="same", title="One").json()["data"][0]["embedding"]
+    two = _post(client, input="same", title="Two").json()["data"][0]["embedding"]
+    assert one != two
+
+
+def test_title_ignored_for_queries(client, backend):
+    _post(client, input="what is x", input_type="query", title="Ignored")
+    assert backend.calls[-1] == ["task: search result | query: what is x"]
+
+
+def test_title_length_mismatch_is_400(client):
+    r = _post(client, input=["a", "b"], title=["only one"])
+    assert r.status_code == 400
+    err = r.json()["error"]
+    assert err["param"] == "title"
+    assert "one entry per input" in err["message"]
+
+
+def test_v1_accepts_title(client, backend):
+    r = client.post("/v1/embed", json={"input": ["a"], "title": "Doc"})
+    assert r.status_code == 200
+    assert backend.calls[-1] == ["title: Doc | text: a"]
+    r = client.post("/v1/embed", json={"input": ["a", "b"], "title": ["Doc"]})
+    assert r.status_code == 422
 
 
 def test_wrong_model_is_openai_error(client):

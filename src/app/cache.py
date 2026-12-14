@@ -136,10 +136,24 @@ class EmbeddingCache:
         instruction: str | None,
         normalize: bool,
         text: str,
+        title: str | None = None,
     ) -> str:
+        """Key for one vector. Every field that changes the vector is part of it.
+
+        `title` is the document title (as filled into DOCUMENT_TEMPLATE), so the
+        same text under two titles never shares a cached vector.
+        """
         # \x1f (unit separator) can't appear in normal text, so fields can't collide.
         raw = "\x1f".join(
-            (fingerprint, input_type, instruction or "", str(int(normalize)), self._dtype, text)
+            (
+                fingerprint,
+                input_type,
+                instruction or "",
+                str(int(normalize)),
+                self._dtype,
+                title or "",
+                text,
+            )
         )
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         return f"{self._prefix}{digest}"

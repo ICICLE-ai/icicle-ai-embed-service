@@ -34,8 +34,10 @@ class Settings(BaseSettings):
     # Used when a request sends no instruction. EmbeddingGemma 2 tasks include
     # "search result", "question answering", "fact checking", "code retrieval".
     default_query_instruction: str = "search result"
-    # Applied to input_type=document. Qwen3-Embedding / no prompts: "{text}".
-    document_template: str = "title: none | text: {text}"
+    # Applied to input_type=document. {title} (the request's `title`, or "none"
+    # when none is sent) and {text} are filled in. A template without {title}
+    # ignores titles. Qwen3-Embedding / no prompts: "{text}".
+    document_template: str = "title: {title} | text: {text}"
 
     # --- ONNX backend ---
     model_repo: str = "onnx-community/embeddinggemma-2-ONNX"

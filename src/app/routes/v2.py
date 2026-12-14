@@ -89,6 +89,7 @@ async def create_embeddings(
         user=user,
         background_tasks=background_tasks,
         api_version="v2",
+        titles=payload.titles(),
     )
     vectors = np.ascontiguousarray(_truncate(outcome.vectors, dimensions, True))
     encoded = await run_sync(_encode, vectors, payload.encoding_format)

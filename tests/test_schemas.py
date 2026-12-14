@@ -7,7 +7,7 @@ they run in milliseconds without any I/O.
 import pytest
 from pydantic import ValidationError
 
-from src.app.schemas import EmbedRequest
+from src.app.schemas import MAX_CHARS_PER_TITLE, EmbedRequest
 
 
 def test_single_string_accepted():
@@ -129,3 +129,42 @@ def test_v2_shares_input_limits():
         EmbeddingsRequest(model="m", input=["ok", " "])
     with pytest.raises(ValidationError, match="max_inputs"):
         EmbeddingsRequest(model="m", input=["x"] * 257)
+
+
+# --- title -------------------------------------------------------------------
+
+
+def test_title_defaults_to_none():
+    assert EmbedRequest(input=["a", "b"]).titles() is None
+
+
+def test_single_title_applies_to_every_input():
+    req = EmbeddingsRequest(model="m", input=["a", "b"], title="Doc")
+    assert req.titles() == ["Doc", "Doc"]
+
+
+def test_title_list_aligned_with_input():
+    req = EmbeddingsRequest(model="m", input=["a", "b"], title=["A", None])
+    assert req.titles() == ["A", None]
+
+
+@pytest.mark.parametrize("model", [EmbedRequest, EmbeddingsRequest])
+def test_title_list_length_mismatch_rejected(model):
+    with pytest.raises(ValidationError, match="one entry per input"):
+        model(model="m", input=["a", "b"], title=["only one"])
+    with pytest.raises(ValidationError, match="one entry per input"):
+        model(model="m", input="a", title=["A"])
+
+
+def test_title_too_long_rejected():
+    with pytest.raises(ValidationError, match=f"exceeds {MAX_CHARS_PER_TITLE}"):
+        EmbedRequest(input="a", title="x" * (MAX_CHARS_PER_TITLE + 1))
+    with pytest.raises(ValidationError, match=r"title\[1\] exceeds"):
+        EmbedRequest(input=["a", "b"], title=["ok", "x" * (MAX_CHARS_PER_TITLE + 1)])
+
+
+def test_title_wrong_type_rejected():
+    with pytest.raises(ValidationError, match="title must be"):
+        EmbedRequest(input="a", title=5)
+    with pytest.raises(ValidationError, match=r"title\[0\] must be"):
+        EmbedRequest(input=["a"], title=[5])

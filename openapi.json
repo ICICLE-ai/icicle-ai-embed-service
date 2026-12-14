@@ -434,6 +434,31 @@
             "title": "Instruction",
             "description": "Task instruction for query-side inputs, e.g. 'question answering' or 'fact checking' (EmbeddingGemma 2). Ignored when input_type='document'. Defaults to DEFAULT_QUERY_INSTRUCTION."
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Document title(s) for input_type='document', filled into DOCUMENT_TEMPLATE's {title} slot, e.g. 'My Service - How-To Guides > Install'. A string applies to every input; a list gives one title per input (null entries mean no title). Missing or empty titles become 'none'. Ignored for queries and when DOCUMENT_TEMPLATE has no {title} placeholder. Max 1000 chars each."
+          },
           "normalize": {
             "type": "boolean",
             "title": "Normalize",
@@ -600,6 +625,31 @@
             ],
             "title": "Instruction",
             "description": "Task instruction for query-side inputs, e.g. 'question answering' or 'fact checking' (EmbeddingGemma 2). Ignored when input_type='document'. Defaults to DEFAULT_QUERY_INSTRUCTION."
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Document title(s) for input_type='document', filled into DOCUMENT_TEMPLATE's {title} slot, e.g. 'My Service - How-To Guides > Install'. A string applies to every input; a list gives one title per input (null entries mean no title). Missing or empty titles become 'none'. Ignored for queries and when DOCUMENT_TEMPLATE has no {title} placeholder. Max 1000 chars each."
           }
         },
         "type": "object",
