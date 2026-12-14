@@ -35,6 +35,7 @@ async def embed_texts(
     user: UserContext,
     background_tasks: BackgroundTasks,
     api_version: str,
+    titles: list[str | None] | None = None,
 ) -> EmbedOutcome:
     """Embed `texts`, serving query vectors from Redis when possible.
 
@@ -42,11 +43,14 @@ async def embed_texts(
     store, so caching them mostly wastes memory. The backend runs only on cache
     misses, and the cache is filled asynchronously (write-behind) after the
     response is sent.
+
+    `titles` (one per text) fill DOCUMENT_TEMPLATE's {title} slot; queries ignore them.
     """
     is_query = input_type == "query"
     if is_query:
         # Same cleanup with or without the cache, so vectors never depend on it.
         texts = [clean_query_text(t) for t in texts]
+        titles = None
     total_chars = sum(len(t) for t in texts)
     # Log shape, never the text itself.
     logger.info(
@@ -65,7 +69,7 @@ async def embed_texts(
 
     if not use_cache:
         vectors, tokens = await embedder.embed(
-            texts, is_query, instruction, normalize, user.token
+            texts, is_query, instruction, normalize, user.token, titles
         )
         outcome = EmbedOutcome(vectors, tokens, cache_hits=0, cache_misses=len(texts))
     else:

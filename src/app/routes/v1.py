@@ -63,6 +63,7 @@ async def embed(
         user=user,
         background_tasks=background_tasks,
         api_version="v1",
+        titles=payload.titles(),
     )
     # v1 has no per-request size; DEFAULT_DIMENSIONS applies so v1 and v2 match.
     vectors = _truncate(outcome.vectors, embedder.resolve_dimensions(None), payload.normalize)

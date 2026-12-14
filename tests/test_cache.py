@@ -48,6 +48,26 @@ def test_key_changes_with_fingerprint_and_dtype(monkeypatch):
     assert a != cache_mod.EmbeddingCache().make_key("fp1", "query", None, True, "hello")
 
 
+def test_key_changes_with_title():
+    c = cache_mod.EmbeddingCache()
+    base = c.make_key("fp1", "document", None, True, "Run uv sync.")
+    a = c.make_key("fp1", "document", None, True, "Run uv sync.", title="Service A")
+    b = c.make_key("fp1", "document", None, True, "Run uv sync.", title="Service B")
+    assert len({base, a, b}) == 3
+    assert a == c.make_key("fp1", "document", None, True, "Run uv sync.", title="Service A")
+
+
+def test_embedder_fingerprint_tracks_document_template(monkeypatch):
+    from src.app.embedder import Embedder
+
+    from .fakes import FakeBackend
+
+    e = Embedder(FakeBackend())
+    before = e.fingerprint
+    monkeypatch.setattr(cache_mod.settings, "document_template", "{text}")
+    assert e.fingerprint != before
+
+
 def test_onnx_fingerprint_tracks_vector_affecting_settings():
     base = OnnxBackend(_settings()).fingerprint
     assert base != OnnxBackend(_settings(onnx_quantize="int4")).fingerprint

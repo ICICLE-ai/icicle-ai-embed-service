@@ -119,7 +119,7 @@ Set `input_type: "query"` on search queries and leave the default (`document`) f
 
 | `input_type` | Prompt sent to the model | Setting |
 | --- | --- | --- |
-| `document` (default) | `title: none \| text: {text}` | `DOCUMENT_TEMPLATE` |
+| `document` (default) | `title: {title} \| text: {text}` | `DOCUMENT_TEMPLATE` |
 | `query` | `task: {instruction} \| query: {text}` | `QUERY_TEMPLATE` |
 
 Using the right prompt on each side materially improves retrieval quality.
@@ -136,6 +136,29 @@ curl -s http://localhost:8001/v2/embeddings \
 ```
 
 `instruction` is optional and only applies to queries; it defaults to `DEFAULT_QUERY_INSTRUCTION` (`search result`). EmbeddingGemma 2 tasks include `search result`, `question answering`, `fact checking`, `code retrieval`, `classification`, `clustering` and `sentence similarity`.
+
+### Document titles
+
+Send `title` with documents to give each chunk its context, such as the page and section it came from. The title fills the prompt's `{title}` slot, so it doesn't take space in `text` or end up in the text your search index stores. This helps most when many chunks look alike, for example the install steps of several different components.
+
+```bash
+curl -s http://localhost:8001/v2/embeddings \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "model": "onnx-community/embeddinggemma-2-ONNX",
+    "input": ["Run `uv sync`, then `uv run main.py --config config.yaml`.", "Set `CACHE_ENABLED=true`."],
+    "title": ["Embed Service - How-To Guides > Install", "Embed Service - How-To Guides > Caching"]
+  }'
+```
+
+The model receives `title: Embed Service - How-To Guides > Install | text: Run uv sync, ...`.
+
+- `title` can be one string for every input, or a list with one entry per input (`null` entries mean no title). A list of a different length is rejected.
+- A missing, empty or `null` title becomes `none`, so requests without `title` get the same vectors as before.
+- Each title can be up to 1,000 characters; whitespace is collapsed to a single line.
+- `title` is ignored for queries and when `DOCUMENT_TEMPLATE` has no `{title}` placeholder (for example `{text}` for Qwen3).
+- With the OpenAI SDK, pass it via `extra_body={"title": ...}`. `/v1/embed` accepts it too.
+- To get the benefit, embed documents with titles at indexing time. Queries don't change.
 
 ## How to Get Smaller Vectors or Base64 Output
 
@@ -429,9 +452,9 @@ SciFact is a fact-checking task, which EmbeddingGemma was trained on, so expect 
 
 ## Design Decisions
 
-- **OpenAI-compatible v2, deprecated v1.** Standard clients work unchanged. `input_type`/`instruction` are optional extensions that the OpenAI SDK passes via `extra_body`.
+- **OpenAI-compatible v2, deprecated v1.** Standard clients work unchanged. `input_type`/`instruction`/`title` are optional extensions that the OpenAI SDK passes via `extra_body`.
 - **Vendor-neutral by default.** Auth defaults to `none`; JWT verification is an explicit choice, and no identity provider is special-cased in code.
-- **Prompts applied by the service.** Clients set `input_type` (and optionally `instruction`) instead of formatting prompts themselves; `QUERY_TEMPLATE` and `DOCUMENT_TEMPLATE` make this work for any prompted model, in-process or remote.
+- **Prompts applied by the service.** Clients set `input_type` (and optionally `instruction` or `title`) instead of formatting prompts themselves; `QUERY_TEMPLATE` and `DOCUMENT_TEMPLATE` make this work for any prompted model, in-process or remote.
 - **Cache queries, not documents.** Queries repeat; documents are embedded once and live in the vector store. Query vectors are written to Redis after the response (write-behind), and the cache fails open.
 - **Exact-match cache, not semantic.** Finding a "similar" cached query would need an embedding first, which is the work being saved, and would return a neighbour's vector. Queries get meaning-preserving cleanup before the key and the model (Unicode NFC, trim, collapse whitespace). Case is kept, because models are case-sensitive (`US` vs `us`, gene names, code).
 - **Self-invalidating keys.** The key includes a fingerprint of everything that changes vectors (model repo/revision/file, quantization, pooling, upstream URL/model, prompt templates), so changing any of them never serves stale vectors. Old entries age out by TTL/LFU.
@@ -494,7 +517,7 @@ Every variable is optional. `.env.example` shows the common ones; this table lis
 | `DEFAULT_DIMENSIONS` | `0` (full size) | Vector size when a request sends no `dimensions` (Matryoshka truncation, re-normalized). Requests can override it. |
 | `QUERY_TEMPLATE` | `task: {instruction} \| query: {text}` | Applied to `input_type=query`; `{instruction}` and `{text}` are filled in. |
 | `DEFAULT_QUERY_INSTRUCTION` | `search result` | Instruction used when a query request doesn't send one. |
-| `DOCUMENT_TEMPLATE` | `title: none \| text: {text}` | Applied to `input_type=document`. Use `{text}` for models without prompts. |
+| `DOCUMENT_TEMPLATE` | `title: {title} \| text: {text}` | Applied to `input_type=document`; `{title}` (the request's `title`, or `none`) and `{text}` are filled in. Use `{text}` for models without prompts. |
 | `MODEL_REPO` | `onnx-community/embeddinggemma-2-ONNX` | Hugging Face repo (onnx backend). |
 | `MODEL_FILE` | `onnx/model.onnx` | ONNX file inside the repo or `MODEL_PATH`. |
 | `MODEL_PATH` | empty | Local model dir instead of downloading. |
